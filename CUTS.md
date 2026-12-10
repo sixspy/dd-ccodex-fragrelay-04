@@ -5,7 +5,7 @@
 | 1 | 分片号回绕 | `burst/cuts/cut01_seq_wrap.py` |
 | 2 | 位图谎称齐套 | `cut02_bitmap_false_complete.py` |
 | 3 | 晚到残片顶正式 | `cut03_late_over_formal.py` |
-| 4 | 重复片双计 | `cut04_duplicate_double_count.py` |
+| 4 | 重复片双计（已接线，甲口径） | `cut04_duplicate_double_count.py` |
 | 5 | 总片数小于已收 | `cut05_total_lt_received.py` |
 | 6 | 突发窗超时残片 | `cut06_burst_window_timeout.py` |
 | 7 | 会话错绑网关 | `cut07_session_wrong_gateway.py` |

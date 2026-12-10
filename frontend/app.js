@@ -401,6 +401,8 @@ createApp({
     const airRows = ref([]);
     const previewKey = ref('MSG-SEED-001');
     const previewData = ref(null);
+    const ledgerData = ref(null);
+    const lastFeed = ref(null);
 
     const burstForm = ref({
       session_key: 'MSG-LIVE-' + Date.now(),
@@ -497,8 +499,10 @@ createApp({
       error.value = '';
       try {
         previewData.value = await api('/api/preview/' + encodeURIComponent(previewKey.value));
+        ledgerData.value = await api('/api/ledger/' + encodeURIComponent(previewKey.value));
       } catch (e) {
         previewData.value = null;
+        ledgerData.value = null;
         error.value = e.message || '预览加载失败';
       }
     }
@@ -533,7 +537,18 @@ createApp({
       loading.value = true;
       try {
         const res = await api('/api/burst/ingest', { method: 'POST', body: JSON.stringify(body) });
-        burstForm.value.seq_no += 1;
+        lastFeed.value = {
+          seq_no: body.seq_no,
+          status: res.status,
+          accepted: res.accepted,
+          rejected_reason: res.rejected_reason || '',
+          bitmap_slots: res.bitmap ? res.bitmap.received_count : null,
+        };
+        if (res.accepted === false) {
+          error.value = `第二口拒写：序号 ${body.seq_no} 已收，正式区与位图均未新增`;
+        } else {
+          burstForm.value.seq_no += 1;
+        }
         if (res.promoted) await refreshFormal();
         await refreshBurst();
       } catch (e) {
@@ -565,7 +580,7 @@ createApp({
     return {
       token, page, operator, error, loading, loginForm, gateways,
       recentFrags, openSessions, bitmapBoard, formalList, coldData, airRows,
-      previewKey, previewData, burstForm, navItems,
+      previewKey, previewData, ledgerData, lastFeed, burstForm, navItems,
       doLogin, logout, submitBurst, refreshAll, loadPreview, PAGE_META,
       previewAssembledText, bitmapLabel, missingLabel,
       fmtLatency_0, fmtLatency_1, fmtLatency_2,
@@ -621,6 +636,17 @@ createApp({
             <label>载荷明文</label>
             <textarea v-model="burstForm.payload_text" rows="3"></textarea>
             <button class="primary" :disabled="loading" @click="submitBurst">投喂本片</button>
+            <p v-if="lastFeed" class="sub" style="margin-top:12px">
+              最近回执：序号 {{ lastFeed.seq_no }} ·
+              <span :class="['tag', lastFeed.accepted ? 'ok' : 'bad']">
+                {{ lastFeed.accepted ? '收下' : '第二口拒写' }}
+              </span>
+              · 位图占格 {{ lastFeed.bitmap_slots }}
+              <span v-if="lastFeed.rejected_reason"> · {{ lastFeed.rejected_reason }}</span>
+            </p>
+            <p class="sub" style="margin-top:8px">
+              甲口径：同序号再投只拒写，正式区最多净增一笔；重投不会多加位图占格。
+            </p>
           </div>
           <div class="card">
             <h2>最近入站片</h2>
@@ -650,6 +676,29 @@ createApp({
               </span></p>
               <div class="bitmap-bar">{{ (previewData.bitmap && previewData.bitmap.mask_hex) || '—' }}</div>
               <div class="preview-box">{{ previewAssembledText(previewData) }}</div>
+            </div>
+            <div v-if="ledgerData && ledgerData.found" style="margin-top:16px">
+              <h3>同源台账（回执 / 正式区笔数 / 位图占格）</h3>
+              <p>
+                <span :class="['tag', ledgerData.consistent ? 'ok' : 'bad']">
+                  {{ ledgerData.consistent ? '三面同源一致' : '假绿：面不一致' }}
+                </span>
+                <span style="margin-left:8px" class="sub">{{ ledgerData.verdict }}</span>
+              </p>
+              <table class="data">
+                <thead><tr><th>面</th><th>值</th></tr></thead>
+                <tbody>
+                  <tr><td>已收回执</td><td>{{ ledgerData.faces.receipt_accepted }}</td></tr>
+                  <tr><td>第二口拒收回执</td><td>{{ ledgerData.faces.receipt_rejected_second_feed }}</td></tr>
+                  <tr><td>正式区笔数</td><td>{{ ledgerData.faces.formal_rows }}</td></tr>
+                  <tr><td>位图占格 / 已收序号</td>
+                    <td>{{ ledgerData.faces.bitmap_slots }} / {{ ledgerData.faces.distinct_seqs }}</td></tr>
+                  <tr><td>掩码实占</td><td>{{ ledgerData.faces.bitmap_occupied_bits }}</td></tr>
+                </tbody>
+              </table>
+              <p v-if="ledgerData.mismatches.length" class="tag bad">
+                {{ ledgerData.mismatches.join('；') }}
+              </p>
             </div>
           </div>
           <div class="card">

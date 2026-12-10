@@ -34,6 +34,31 @@ pytest
 3. 位图累计齐套后在《正式报文册》升册（种子演示会话 `MSG-SEED-001`）  
 4. 超时残片进入《残片冷库》；空口样本记入《空口时延板》
 
+## 重复片口径（fragrelay-04）
+
+主链路：**重复片双计禁双写正式区**。口径锁定为**甲**：
+
+- 同一序号再到达 → 主链路拒写（`status: duplicate`, `accepted: false`），回执可核验
+- 正式区同一报文最多一笔；位图上同一序号只占一格
+- 不采用乙：第二口不进残片冷库草稿，不做确认后再入册
+
+同源台账 `GET /api/ledger/{session_key}`（页面「拼包预览」内展示）把三面摆在一起：
+
+- 回执：已收回执 / 第二口拒收回执
+- 正式区笔数
+- 位图占格 / 已收序号 / 掩码实占
+
+三面任一不一致即判 `fake_green`，不得算完成。
+
+复现与核验：
+
+```bash
+pytest tests/test_cut04_duplicate.py          # 行为与并发回归
+python -m tests.pressure_cut04               # 并发压测，须 ZERO_FAILURES
+ROUNDS=200 python -m tests.pressure_cut04    # 加大轮次
+POST /api/cuts/cut04 {"session_key":..., "seq_no":...}   # 走真实主链路复投
+```
+
 ## 十五刀空桩
 
 见根目录 `CUTS.md`；`POST /api/cuts/cut01` … `cut15` 默认返回 `pending`。

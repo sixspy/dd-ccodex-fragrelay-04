@@ -178,10 +178,11 @@ def db_path() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path()), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path()), check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 
@@ -201,8 +202,28 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
 
 @contextmanager
 def transaction() -> Generator[sqlite3.Connection, None, None]:
+    """Deferred transaction — for read-only or single-writer call sites."""
     conn = connect()
     try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def write_transaction() -> Generator[sqlite3.Connection, None, None]:
+    """Immediate transaction — takes the write lock before the first read.
+
+    Duplicate detection and the accepted write must be one atomic unit so
+    two gateways feeding the same seq can never both observe "absent".
+    """
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:
@@ -225,6 +246,18 @@ def fetch_all(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) ->
 def execute(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> int:
     cur = conn.execute(sql, params)
     return int(cur.lastrowid or 0)
+
+
+def insert_ignore(conn: sqlite3.Connection, sql: str, params: Sequence[Any] = ()) -> int | None:
+    """Run an INSERT ... ON CONFLICT DO NOTHING; None when nothing was written.
+
+    Gated on rowcount because SQLite leaves lastrowid pointing at any
+    earlier insert on the same connection when the insert is skipped.
+    """
+    cur = conn.execute(sql, params)
+    if cur.rowcount == 0:
+        return None
+    return int(cur.lastrowid)
 
 
 def executemany(conn: sqlite3.Connection, sql: str, rows: Iterable[Sequence[Any]]) -> None:

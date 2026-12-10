@@ -13,7 +13,7 @@ from backend.fragrelay.burst import bitmap, fragment
 from backend.fragrelay.coldfrag import store as cold_store
 from backend.fragrelay.mesh import sessions as mesh_sessions
 from backend.fragrelay.console_catalog import build_home_snapshot, describe_session_state
-from backend.fragrelay.relay import journal_reader, promoter
+from backend.fragrelay.relay import journal_reader, ledger, promoter
 
 router = APIRouter(prefix="/api", tags=["fragrelay"])
 
@@ -156,6 +156,18 @@ def console_snapshot(authorization: str | None = Header(default=None)) -> dict[s
 def console_session(session_key: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     auth.require_mesh_operator(_token(authorization))
     return describe_session_state(session_key)
+
+
+@router.get("/ledger/board")
+def ledger_board(authorization: str | None = Header(default=None)) -> list[dict[str, Any]]:
+    auth.require_mesh_operator(_token(authorization))
+    return ledger.ledger_board()
+
+
+@router.get("/ledger/{session_key}")
+def ledger_session(session_key: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    auth.require_mesh_operator(_token(authorization))
+    return ledger.ledger_by_session_key(session_key)
 
 
 @router.get("/journal/recent")

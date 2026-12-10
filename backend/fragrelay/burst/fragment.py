@@ -42,8 +42,14 @@ def _version_row(conn, tag: str):
 
 
 def ingest_fragment(packet: FragmentPacket) -> dict[str, Any]:
-    """Mainline fragment ingest with bitmap update and optional promotion."""
-    with db.transaction() as conn:
+    """Mainline fragment ingest with bitmap update and optional promotion.
+
+    Duplicate policy (甲, locked): a seq already present in the session is
+    rejected outright — it never writes the formal registry and never
+    occupies a second bitmap slot. The second feed gets a rejection
+    receipt (status "duplicate", accepted=False).
+    """
+    with db.write_transaction() as conn:
         gw = db.fetch_one(conn, "SELECT * FROM mesh_gateways WHERE gateway_code=?", (packet.gateway_code,))
         if not gw:
             raise ValueError(f"未知网关 {packet.gateway_code}")
@@ -67,35 +73,16 @@ def ingest_fragment(packet: FragmentPacket) -> dict[str, Any]:
         )
         session_id = int(session["id"])
 
-        dup = db.fetch_one(
-            conn,
-            "SELECT id FROM fragment_ingress WHERE session_id=? AND seq_no=?",
-            (session_id, packet.seq_no),
-        )
-        if dup:
-            db.journal_event(
-                conn,
-                session_id,
-                "duplicate_fragment",
-                {"seq_no": packet.seq_no, "existing_id": int(dup["id"])},
-            )
-            preview = rebuild_preview(conn, session_id)
-            return {
-                "status": "duplicate",
-                "session_id": session_id,
-                "preview": preview,
-                "bitmap": bitmap.snapshot(conn, session_id),
-            }
-
         if packet.total < 1:
             raise ValueError("总片数非法")
 
-        frag_id = db.execute(
+        frag_id = db.insert_ignore(
             conn,
             """
             INSERT INTO fragment_ingress(
                 session_id, seq_no, payload_b64, payload_len, checksum_hex, source_gateway_id
             ) VALUES (?,?,?,?,?,?)
+            ON CONFLICT(session_id, seq_no) DO NOTHING
             """,
             (
                 session_id,
@@ -106,14 +93,48 @@ def ingest_fragment(packet: FragmentPacket) -> dict[str, Any]:
                 int(gw["id"]),
             ),
         )
-        bitmap.mark_received(conn, session_id, packet.seq_no, packet.total)
+        if frag_id is None:
+            # Atomic rejection: another writer already owns this seq, or the
+            # row existed before we took the write lock.
+            existing = db.fetch_one(
+                conn,
+                "SELECT id FROM fragment_ingress WHERE session_id=? AND seq_no=?",
+                (session_id, packet.seq_no),
+            )
+            db.journal_event(
+                conn,
+                session_id,
+                "duplicate_rejected",
+                {
+                    "seq_no": packet.seq_no,
+                    "existing_id": int(existing["id"]) if existing else None,
+                    "source_gateway_id": int(gw["id"]),
+                },
+            )
+            return {
+                "status": "duplicate",
+                "accepted": False,
+                "rejected_reason": "同序号已在正式收片账内，第二口拒写",
+                "session_id": session_id,
+                "fragment_id": None,
+                "preview": rebuild_preview(conn, session_id),
+                "bitmap": bitmap.snapshot(conn, session_id),
+                "promoted": None,
+            }
+
+        newly_marked = bitmap.mark_received(conn, session_id, packet.seq_no, packet.total)
         preview = rebuild_preview(conn, session_id)
         snap = bitmap.snapshot(conn, session_id)
         db.journal_event(
             conn,
             session_id,
             "fragment_accepted",
-            {"frag_id": frag_id, "seq_no": packet.seq_no, "received_count": snap["received_count"]},
+            {
+                "frag_id": frag_id,
+                "seq_no": packet.seq_no,
+                "received_count": snap["received_count"],
+                "new_slot": newly_marked,
+            },
         )
 
         promoted = None
@@ -122,6 +143,7 @@ def ingest_fragment(packet: FragmentPacket) -> dict[str, Any]:
 
         return {
             "status": "accepted",
+            "accepted": True,
             "session_id": session_id,
             "fragment_id": frag_id,
             "preview": preview,

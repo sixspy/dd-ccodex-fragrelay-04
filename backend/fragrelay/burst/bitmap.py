@@ -51,14 +51,21 @@ def ensure_bitmap(conn: sqlite3.Connection, session_id: int, total: int) -> None
     )
 
 
-def mark_received(conn: sqlite3.Connection, session_id: int, seq_no: int, total: int) -> None:
+def mark_received(conn: sqlite3.Connection, session_id: int, seq_no: int, total: int) -> bool:
+    """Set the seq bit and recount occupied slots. Idempotent.
+
+    Returns True only when the bit was newly set, so callers can tell a
+    genuine new slot from a repeated feed of an already-occupied one.
+    """
     ensure_bitmap(conn, session_id, total)
     row = db.fetch_one(conn, "SELECT * FROM completeness_bitmaps WHERE session_id=?", (session_id,))
     if not row:
-        return
+        return False
     mask = bytearray(row["received_mask"])
     if seq_no >= total:
         raise ValueError("序号超出总片数")
+    if mask[seq_no // 8] & (1 << (seq_no % 8)):
+        return False
     _set_bit(mask, seq_no)
     received = _count_bits(bytes(mask), total)
     complete_flag = 1 if _is_complete(bytes(mask), total) else 0
@@ -71,6 +78,7 @@ def mark_received(conn: sqlite3.Connection, session_id: int, seq_no: int, total:
         """,
         (sqlite3.Binary(bytes(mask)), received, complete_flag, session_id),
     )
+    return True
 
 
 def snapshot(conn: sqlite3.Connection, session_id: int) -> dict[str, Any]:
